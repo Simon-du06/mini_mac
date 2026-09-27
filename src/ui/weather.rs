@@ -44,7 +44,7 @@ pub fn draw_weather(
     .draw(display)
     .map_err(|err| anyhow!("Failed to draw city: {err:?}"))?;
     Text::with_text_style(
-        &format!("{:.1}°C", weather.temperature_2m),
+        &format!("{:.1}oC", weather.temperature_2m),
         Point::new(128, 32),
         style,
         CENTER_RIGHT_TEXT_STYLE,
