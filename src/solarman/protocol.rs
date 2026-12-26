@@ -106,6 +106,16 @@ pub fn build_read_frame(
     frame
 }
 
+fn expected_solarman_frame_len(received: &[u8]) -> Option<usize>
+{
+    if received.len() < 3 {
+        return None;
+    }
+
+    let payload_len: u16 = u16::from_le_bytes([received[1], received[2]]);
+    let res: usize = usize::from(payload_len) + 11 + 2;
+    Some(res)
+}
 
 #[test]
 fn crc_matches_real_solarman_request() {
@@ -176,4 +186,16 @@ fn public_read_frame_remains_read_only() {
     assert_eq!(frame[27], 0x03);
     assert_eq!(&frame[28..30], [0x04, 0x04]);
     assert_eq!(frame.last(), Some(&0x15));
+}
+
+#[test]
+fn expected_solarman_frame_len_handles_short_and_valid_headers() {
+    assert_eq!(expected_solarman_frame_len(&[]), None);
+    assert_eq!(expected_solarman_frame_len(&[0xA5]), None);
+    assert_eq!(expected_solarman_frame_len(&[0xA5, 0x15]), None);
+    assert_eq!(expected_solarman_frame_len(&[0xA5, 0x15, 0x00]), Some(34));
+    assert_eq!(expected_solarman_frame_len(&[0xA5, 0x17, 0x00]), Some(36));
+
+    let full_frame = build_read_frame(0x01020304, 1, 0x0404, 1);
+    assert_eq!(expected_solarman_frame_len(&full_frame), Some(36));
 }
