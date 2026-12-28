@@ -117,6 +117,48 @@ fn expected_solarman_frame_len(received: &[u8]) -> Option<usize>
     Some(res)
 }
 
+fn validate_response(
+    frame: &[u8],
+    expected_logger_serial: u32,
+    expected_sequence: u16
+) -> Result<(), String>
+{
+    let Some(expected_frame_size) = expected_solarman_frame_len(frame) else {
+        return Err("Not enough elements".to_string());
+    };
+    let frame_size = frame.len();
+
+    if frame_size != expected_frame_size {
+        return Err("Expected size and real size mismatch".to_string());
+    }
+    
+    if frame[0] != 0xA5 {
+        return Err("Wrong first byte".to_string());
+    }
+    
+    if frame[frame_size - 1] != 0x15 {
+        return Err("Wrong last byte".to_string());
+    }
+
+    if solarman_checksum(&frame[..frame_size - 2]) != frame[frame_size - 2] {
+        return Err("Wrong checksum V5 solarman".to_string());
+    }
+
+    if frame[3..5] != [0x10, 0x15] {
+        return Err("Wrong response code".to_string());
+    }
+
+    if frame[7..11] != expected_logger_serial.to_le_bytes() {
+        return Err("Serial number mismatch".to_string());
+    }
+
+    if frame[5] != expected_sequence.to_le_bytes()[0] {
+        return Err("Beginning of the sequence mismatch the actual sequence".to_string());
+    }
+
+    Ok(())
+}
+
 #[test]
 fn crc_matches_real_solarman_request() {
     let request = [0x01, 0x03, 0x04, 0x04, 0x00, 0x01];
@@ -198,4 +240,100 @@ fn expected_solarman_frame_len_handles_short_and_valid_headers() {
 
     let full_frame = build_read_frame(0x01020304, 1, 0x0404, 1);
     assert_eq!(expected_solarman_frame_len(&full_frame), Some(36));
+}
+
+#[cfg(test)]
+fn sample_valid_response(logger_serial: u32, sequence: [u8; 2]) -> Vec<u8> {
+    // 14 bytes of Solarman response metadata + 7 bytes of Modbus response (01 03 02 00 02 39 85) = 21 bytes payload
+    let mut payload = vec![0x02, 0x01];
+    payload.extend_from_slice(&[0x00; 12]);
+    payload.extend_from_slice(&[0x01, 0x03, 0x02, 0x00, 0x02, 0x39, 0x85]);
+
+    let mut frame = Vec::new();
+    frame.push(0xA5);
+    frame.extend_from_slice(&(payload.len() as u16).to_le_bytes());
+    frame.extend_from_slice(&[0x10, 0x15]);
+    frame.extend_from_slice(&sequence);
+    frame.extend_from_slice(&logger_serial.to_le_bytes());
+    frame.extend_from_slice(&payload);
+    frame.push(solarman_checksum(&frame));
+    frame.push(0x15);
+    frame
+}
+
+#[cfg(test)]
+fn recompute_checksum(frame: &mut [u8]) {
+    let len = frame.len();
+    frame[len - 2] = solarman_checksum(&frame[..len - 2]);
+}
+
+#[test]
+fn validate_response_accepts_valid_frame_even_when_second_sequence_byte_differs() {
+    let frame = sample_valid_response(0x01020304, [0x01, 0x99]);
+
+    assert_eq!(validate_response(&frame, 0x01020304, 0x0001), Ok(()));
+}
+
+#[test]
+fn validate_response_rejects_short_frame() {
+    assert!(validate_response(&[], 0x01020304, 1).is_err());
+    assert!(validate_response(&[0xA5, 0x15], 0x01020304, 1).is_err());
+}
+
+#[test]
+fn validate_response_rejects_wrong_start_byte() {
+    let mut frame = sample_valid_response(0x01020304, [0x01, 0x00]);
+    frame[0] = 0xAA;
+
+    assert!(validate_response(&frame, 0x01020304, 1).is_err());
+}
+
+#[test]
+fn validate_response_rejects_mismatched_length() {
+    let mut frame = sample_valid_response(0x01020304, [0x01, 0x00]);
+    frame.pop();
+
+    assert!(validate_response(&frame, 0x01020304, 1).is_err());
+}
+
+#[test]
+fn validate_response_rejects_wrong_end_marker() {
+    let mut frame = sample_valid_response(0x01020304, [0x01, 0x00]);
+    let last = frame.len() - 1;
+    frame[last] = 0x16;
+
+    assert!(validate_response(&frame, 0x01020304, 1).is_err());
+}
+
+#[test]
+fn validate_response_rejects_wrong_checksum() {
+    let mut frame = sample_valid_response(0x01020304, [0x01, 0x00]);
+    let checksum_idx = frame.len() - 2;
+    frame[checksum_idx] ^= 0xFF;
+
+    assert!(validate_response(&frame, 0x01020304, 1).is_err());
+}
+
+#[test]
+fn validate_response_rejects_wrong_response_code() {
+    let mut frame = sample_valid_response(0x01020304, [0x01, 0x00]);
+    frame[3] = 0x10;
+    frame[4] = 0x45;
+    recompute_checksum(&mut frame);
+
+    assert!(validate_response(&frame, 0x01020304, 1).is_err());
+}
+
+#[test]
+fn validate_response_rejects_wrong_logger_serial() {
+    let frame = sample_valid_response(0x09080706, [0x01, 0x00]);
+
+    assert!(validate_response(&frame, 0x01020304, 1).is_err());
+}
+
+#[test]
+fn validate_response_rejects_wrong_sequence() {
+    let frame = sample_valid_response(0x01020304, [0x02, 0x00]);
+
+    assert!(validate_response(&frame, 0x01020304, 1).is_err());
 }
